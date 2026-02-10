@@ -1,0 +1,361 @@
+---
+title: "Isotope and Adduct Collapsing"
+author: "Johan Lassen"
+date: "`r Sys.Date()`"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Isotope and Adduct Collapsing}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7,
+  fig.height = 5
+)
+```
+
+# Introduction
+
+In untargeted LC-MS metabolomics, a single compound can generate multiple features through:
+
+1. **Isotope patterns**: M+0, M+1 (13C), M+2 (13C2), etc.
+2. **Adduct formation**: [M+H]+, [M+Na]+, [M+K]+, [M+NH4]+, etc.
+3. **In-source fragmentation**: Loss of H2O, CO2, etc.
+
+This vignette demonstrates how to use `featureCollapse` to systematically collapse these redundant features back to their parent compounds, significantly reducing feature table complexity while preserving biological information.
+
+# Load Required Packages
+
+```{r load-packages, message=FALSE}
+library(featureCollapse)
+library(S4Vectors)
+
+# For visualization (optional)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  library(ggplot2)
+}
+```
+
+# Example Data
+
+Let's use the real-world test data included with the package, or create simulated data if unavailable.
+
+```{r load-data}
+# Load test data (or create simulated)
+test_data <- load_test_data()
+fd <- test_data$featureDefinitions
+assay <- test_data$assay
+
+cat("Original features:", nrow(fd), "\n")
+cat("Samples:", ncol(assay), "\n")
+```
+
+# Strategy 1: Sequential Isotope → Adduct Collapsing
+
+The recommended workflow is to collapse in stages from most confident to least confident relationships:
+
+1. **Deduplication** - Remove technical duplicates
+2. **Isotope grouping** - Group isotope patterns
+3. **Adduct grouping** - Group remaining adduct relationships
+
+## Step 1: Remove Duplicates
+
+Technical duplicates can arise from feature detection artifacts.
+
+```{r dedup-layer}
+result_step1 <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "deduplication",
+      description = "Remove technical duplicates",
+      groupingParams = SimilarDuplicateParam(diffMz = 0.001, diffRt = 2),
+      collapsingParam = SumCollapsingParam()
+    )
+  )
+)
+
+cat("After deduplication:", nrow(featureDefinitions(result_step1)), "features\n")
+cat("Reduction:", nrow(fd) - nrow(featureDefinitions(result_step1)), "features\n")
+```
+
+## Step 2: Collapse Isotope Patterns
+
+Isotopes follow predictable mass differences based on neutron mass.
+
+```{r isotope-layer}
+result_step2 <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "deduplication",
+      groupingParams = SimilarDuplicateParam(diffMz = 0.001, diffRt = 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    CollapseLayer(
+      name = "isotopes",
+      description = "Collapse isotope patterns to monoisotopic peak",
+      groupingParams = IsotopeGroupingParam(
+        mzTolerance = 0.005,
+        ppm = FALSE,
+        rtTolerance = 5,
+        maxCharge = 2,
+        maxIsotopes = 5,
+        isotopeDistance = 1.00335  # 13C mass difference
+      ),
+      collapsingParam = MonoisotopicCollapsingParam()
+    )
+  )
+)
+
+cat("After isotope collapsing:", nrow(featureDefinitions(result_step2)), "features\n")
+cat("Reduction from step 1:", 
+    nrow(featureDefinitions(result_step1)) - nrow(featureDefinitions(result_step2)), 
+    "features\n")
+```
+
+The `MonoisotopicCollapsingParam` keeps the lowest m/z (M+0) and sums the intensities from all isotopes.
+
+## Step 3: Collapse Adduct Relationships
+
+Now group features that differ by known adduct mass differences.
+
+```{r adduct-layer}
+result_full <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "deduplication",
+      groupingParams = SimilarDuplicateParam(diffMz = 0.001, diffRt = 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    CollapseLayer(
+      name = "isotopes",
+      groupingParams = IsotopeGroupingParam(
+        mzTolerance = 0.005,
+        rtTolerance = 5,
+        maxCharge = 2
+      ),
+      collapsingParam = MonoisotopicCollapsingParam()
+    ),
+    CollapseLayer(
+      name = "adducts",
+      description = "Collapse adduct relationships to primary adduct",
+      groupingParams = AdductGroupingParam(
+        adductRules = "positive",  # or "negative" for negative mode
+        mzTolerance = 0.01,
+        ppm = FALSE,
+        rtTolerance = 10,
+        primaryAdduct = "[M+H]+"
+      ),
+      collapsingParam = PrimaryAdductCollapsingParam(
+        primaryAdduct = "[M+H]+",
+        sumIntensity = TRUE  # Sum all adduct intensities
+      )
+    )
+  )
+)
+
+cat("\nFinal Results:\n")
+cat("Original features:     ", nrow(fd), "\n")
+cat("After deduplication:   ", nrow(featureDefinitions(result_step1)), "\n")
+cat("After isotopes:        ", nrow(featureDefinitions(result_step2)), "\n")
+cat("After adducts:         ", nrow(featureDefinitions(result_full)), "\n")
+cat("Total reduction:       ", 
+    sprintf("%.1f%%", 100 * (1 - nrow(featureDefinitions(result_full)) / nrow(fd))), 
+    "\n")
+```
+
+# Inspecting Results
+
+## View Layer History
+
+```{r view-history}
+result_full
+```
+
+## Trace a Feature's Lineage
+
+Let's trace one feature back to see what was collapsed:
+
+```{r trace-lineage}
+# Pick a feature that has been collapsed
+collapsed_fd <- featureDefinitions(result_full)
+example_feature <- rownames(collapsed_fd)[1]
+
+cat("Tracing feature:", example_feature, "\n\n")
+
+# Get original features
+original_features <- traceLineage(result_full, example_feature)
+print(original_features[, c("mzmed", "rtmed", "npeaks")])
+
+cat("\nNumber of original features collapsed:", nrow(original_features), "\n")
+```
+
+## Visualize Correlations
+
+Check if the collapsed features were actually correlated:
+
+```{r correlation-plot, fig.width=6, fig.height=6}
+# Only plot if there are multiple features in the lineage
+if (nrow(original_features) > 1) {
+  plotLineageCorrelation(
+    result_full, 
+    example_feature,
+    transform = log2,
+    main = paste("Lineage for", example_feature)
+  )
+}
+```
+
+## Get Summary Statistics
+
+```{r summary-stats}
+if (nrow(original_features) > 1) {
+  stats <- summarizeLineage(result_full, example_feature, transform = log2)
+  
+  cat("Correlation matrix summary:\n")
+  print(summary(as.vector(stats$cor_mat)))
+  
+  cat("\nm/z range:", 
+      min(original_features$mzmed), "to", max(original_features$mzmed), "\n")
+  cat("RT range:", 
+      min(original_features$rtmed), "to", max(original_features$rtmed), "\n")
+}
+```
+
+# Understanding Adduct Rules
+
+## View Default Rules
+
+```{r view-adducts}
+# Positive mode
+pos_rules <- defaultAdductRules("positive")
+head(pos_rules, 10)
+```
+
+## Custom Adduct Rules
+
+You can define custom adduct rules for specific experiments:
+
+```{r custom-adducts, eval=FALSE}
+custom_rules <- defaultAdductRules("positive")
+
+# Add a custom adduct
+custom_rules <- rbind(
+  custom_rules,
+  data.frame(
+    name = "[M+ACN+H]+",
+    nmol = 1,
+    charge = 1,
+    massdiff = 42.03383,  # Acetonitrile + H
+    stringsAsFactors = FALSE
+  )
+)
+
+# Use in collapsing
+result_custom <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "custom_adducts",
+      groupingParams = AdductGroupingParam(
+        adductRules = custom_rules,
+        mzTolerance = 0.01
+      ),
+      collapsingParam = PrimaryAdductCollapsingParam("[M+H]+")
+    )
+  )
+)
+```
+
+# Alternative Strategies
+
+## Strategy 2: Sum All Intensities
+
+Instead of keeping the primary adduct, you might want to sum all adduct intensities:
+
+```{r sum-strategy, eval=FALSE}
+result_sum <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "dedup",
+      groupingParams = SimilarDuplicateParam(0.001, 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    CollapseLayer(
+      name = "isotopes",
+      groupingParams = IsotopeGroupingParam(mzTolerance = 0.005),
+      collapsingParam = MonoisotopicCollapsingParam()  # This already sums
+    ),
+    CollapseLayer(
+      name = "adducts",
+      groupingParams = AdductGroupingParam("positive"),
+      collapsingParam = SumCollapsingParam()  # Sum all adducts
+    )
+  )
+)
+```
+
+## Strategy 3: Keep Best Correlated
+
+If you're unsure which feature is "primary", keep the one that correlates best with the group:
+
+```{r best-cor-strategy, eval=FALSE}
+result_bestcor <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    CollapseLayer(
+      name = "isotopes_adducts",
+      groupingParams = list(
+        SimilarRtimeParam(diffRt = 10),
+        IsotopeGroupingParam(mzTolerance = 0.005)
+      ),
+      collapsingParam = BestCorrelationCollapsingParam()
+    )
+  )
+)
+```
+
+# Tips and Best Practices
+
+1. **Order matters**: Always deduplicate first, then isotopes, then adducts
+2. **Check tolerances**: m/z tolerance depends on instrument resolution (0.005 for TOF, 0.0005 for Orbitrap)
+3. **Verify groupings**: Use `plotLineageCorrelation()` to check if groups make sense
+4. **Mode-specific rules**: Use `"positive"` or `"negative"` for appropriate ionization mode
+5. **RT tolerance**: Set based on chromatographic reproducibility (typically 5-15 seconds)
+6. **Primary adduct**: [M+H]+ in positive mode, [M-H]- in negative mode are most common
+
+# Extracting Final Results
+
+```{r extract-results}
+# Get collapsed data
+final_fd <- featureDefinitions(result_full)
+final_assay <- assay(result_full)
+
+# Check structure
+cat("Final feature table dimensions:", dim(final_assay), "\n")
+cat("Columns in feature definitions:", ncol(final_fd), "\n")
+
+# Key columns added
+cat("\nAdded metadata columns:\n")
+added_cols <- c("n_collapsed", "n_selected", "feature_group", ".original_idx")
+print(names(final_fd)[names(final_fd) %in% added_cols])
+```
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```

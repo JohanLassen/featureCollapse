@@ -1,0 +1,490 @@
+---
+title: "Correlation-Based Feature Reduction"
+author: "Johan Lassen"
+date: "`r Sys.Date()`"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Correlation-Based Feature Reduction}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7,
+  fig.height = 5
+)
+```
+
+# Introduction
+
+Beyond isotopes and adducts, LC-MS data often contains highly correlated features that arise from the same biological compound but through different mechanisms:
+
+- **In-source fragments**: Loss of small molecules (H2O, CO2, NH3)
+- **Column artifacts**: Same compound eluting at slightly different times
+- **Ion suppression effects**: Features affected by the same matrix effects
+- **Biosynthetically related compounds**: Metabolites from the same pathway
+
+This vignette demonstrates **aggressive feature reduction** using correlation-based grouping and compares two collapsing strategies:
+
+1. **BestCorrelationCollapsingParam**: Keep the single most representative feature
+2. **PCACollapsingParam**: Create PCA scores that capture variance across correlated features
+
+# Load Packages and Data
+
+```{r load-packages, message=FALSE}
+library(featureCollapse)
+library(S4Vectors)
+```
+
+```{r load-data}
+test_data <- load_test_data()
+fd <- test_data$featureDefinitions
+assay <- test_data$assay
+
+cat("Starting with", nrow(fd), "features across", ncol(assay), "samples\n")
+```
+
+# Approach 1: Best Correlation Collapsing
+
+This approach keeps the single feature that correlates best with all other features in a group.
+
+## Define the Pipeline
+
+```{r bestcor-pipeline}
+result_bestcor <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    # Layer 1: Clean up duplicates
+    CollapseLayer(
+      name = "deduplication",
+      groupingParams = SimilarDuplicateParam(diffMz = 0.001, diffRt = 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    
+    # Layer 2: Aggressive correlation-based grouping
+    CollapseLayer(
+      name = "correlation_grouping",
+      description = "Group highly correlated coeluting features",
+      groupingParams = list(
+        SimilarRtimeParam(diffRt = 10),  # Within 10 seconds
+        AbundanceSimilarityParam(
+          threshold = 0.85,  # High correlation
+          transform = log2   # Log transform before correlation
+        )
+      ),
+      collapsingParam = BestCorrelationCollapsingParam()
+    )
+  )
+)
+
+cat("\nBest Correlation Strategy:\n")
+cat("Original:   ", nrow(fd), "features\n")
+cat("Final:      ", nrow(featureDefinitions(result_bestcor)), "features\n")
+cat("Reduction:  ", 
+    sprintf("%.1f%%", 100 * (1 - nrow(featureDefinitions(result_bestcor)) / nrow(fd))),
+    "\n")
+```
+
+## How BestCorrelationCollapsing Works
+
+For each group of correlated features:
+
+1. Calculate all pairwise correlations
+2. For each feature, compute its average correlation with all others
+3. Keep the feature with the highest average correlation
+4. Use intensities from that single representative feature
+
+**Advantages:**
+- Simple interpretation: one feature per group
+- Keeps the most "representative" feature
+- Fast computation
+
+**Disadvantages:**
+- Discards information from other features
+- May be sensitive to outlier samples
+
+# Approach 2: PCA Collapsing
+
+This approach creates new features as principal components that capture the variance structure.
+
+## Define the Pipeline
+
+```{r pca-pipeline}
+result_pca <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    # Layer 1: Clean up duplicates
+    CollapseLayer(
+      name = "deduplication",
+      groupingParams = SimilarDuplicateParam(diffMz = 0.001, diffRt = 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    
+    # Layer 2: PCA-based correlation grouping
+    CollapseLayer(
+      name = "pca_grouping",
+      description = "Group correlated features and collapse via PCA",
+      groupingParams = list(
+        SimilarRtimeParam(diffRt = 10),
+        AbundanceSimilarityParam(
+          threshold = 0.85,
+          transform = log2
+        )
+      ),
+      collapsingParam = PCACollapsingParam(
+        minVariance = 0.90,  # Keep PCs explaining 90% variance
+        scale = TRUE         # Scale features before PCA
+      )
+    )
+  )
+)
+
+cat("\nPCA Strategy:\n")
+cat("Original:   ", nrow(fd), "features\n")
+cat("Final:      ", nrow(featureDefinitions(result_pca)), "features\n")
+cat("Reduction:  ", 
+    sprintf("%.1f%%", 100 * (1 - nrow(featureDefinitions(result_pca)) / nrow(fd))),
+    "\n")
+```
+
+## How PCA Collapsing Works
+
+For each group of correlated features:
+
+1. Perform PCA on the transposed intensity matrix (samples as observations)
+2. Keep enough PCs to explain `minVariance` (e.g., 90%) of variance
+3. PC scores become the new "features"
+4. One group may produce 1, 2, or more PC features depending on variance structure
+
+**Advantages:**
+- Captures variance structure optimally
+- Reduces noise by combining information
+- Multiple PCs can capture complex patterns
+
+**Disadvantages:**
+- PC features are linear combinations (harder to interpret)
+- More features than BestCorrelation if groups need multiple PCs
+- Requires more samples than features per group
+
+## Understanding PCA Output
+
+```{r pca-details}
+fd_pca <- featureDefinitions(result_pca)
+
+# Check if any groups needed multiple PCs
+if ("n_pca_components" %in% colnames(fd_pca)) {
+  cat("\nPCA Components per Group:\n")
+  print(table(fd_pca$n_pca_components))
+  
+  cat("\nVariance Explained (PC1):\n")
+  print(summary(fd_pca$variance_explained_pc1))
+}
+```
+
+# Direct Comparison
+
+Let's compare the two approaches side by side:
+
+```{r comparison-table}
+comparison <- data.frame(
+  Method = c("Original", "Best Correlation", "PCA"),
+  Features = c(
+    nrow(fd),
+    nrow(featureDefinitions(result_bestcor)),
+    nrow(featureDefinitions(result_pca))
+  ),
+  Samples = ncol(assay),
+  stringsAsFactors = FALSE
+)
+
+comparison$Reduction_pct <- sprintf("%.1f%%", 
+  100 * (1 - comparison$Features / comparison$Features[1]))
+
+print(comparison)
+```
+
+## When to Use Each Method
+
+### Use BestCorrelationCollapsing when:
+
+- You want maximum feature reduction
+- Interpretability is critical (keep real features)
+- Groups are tightly correlated (single feature is sufficient)
+- Computational efficiency matters
+- Downstream analysis works better with fewer features
+
+### Use PCA Collapsing when:
+
+- You want to preserve variance structure
+- You have enough samples (need > features per group)
+- Groups have complex variance patterns
+- You're okay with composite features
+- Noise reduction is important
+- You're doing multivariate analysis (PCA integrates well)
+
+# Example: Comparing Outputs for a Feature Group
+
+Let's look at one feature group in detail:
+
+```{r detailed-comparison}
+# Pick a feature that was collapsed
+fd_bestcor <- featureDefinitions(result_bestcor)
+fd_pca <- featureDefinitions(result_pca)
+
+example_feature_bc <- rownames(fd_bestcor)[5]
+example_feature_pca <- rownames(fd_pca)[5]
+
+cat("Best Correlation Example:", example_feature_bc, "\n")
+lineage_bc <- traceLineage(result_bestcor, example_feature_bc)
+cat("  Collapsed from", nrow(lineage_bc), "features\n")
+cat("  m/z range:", range(lineage_bc$mzmed), "\n")
+cat("  RT range:", range(lineage_bc$rtmed), "\n\n")
+
+cat("PCA Example:", example_feature_pca, "\n")
+lineage_pca <- traceLineage(result_pca, example_feature_pca)
+cat("  Collapsed from", nrow(lineage_pca), "features\n")
+cat("  m/z range:", range(lineage_pca$mzmed), "\n")
+cat("  RT range:", range(lineage_pca$rtmed), "\n")
+```
+
+```{r plot-comparison, fig.width=10, fig.height=5}
+# Plot correlations for both
+par(mfrow = c(1, 2))
+
+if (nrow(lineage_bc) > 1) {
+  plotLineageCorrelation(
+    result_bestcor, 
+    example_feature_bc,
+    transform = log2,
+    main = "Best Correlation Strategy"
+  )
+}
+
+if (nrow(lineage_pca) > 1) {
+  plotLineageCorrelation(
+    result_pca, 
+    example_feature_pca,
+    transform = log2,
+    main = "PCA Strategy"
+  )
+}
+
+par(mfrow = c(1, 1))
+```
+
+# Tuning Correlation Thresholds
+
+The correlation threshold critically affects feature reduction:
+
+```{r threshold-comparison, eval=FALSE}
+# Test different thresholds
+thresholds <- c(0.70, 0.80, 0.85, 0.90, 0.95)
+
+results <- lapply(thresholds, function(thresh) {
+  res <- collapseFeatureGroups(
+    featureDefinitions = fd,
+    assay = assay,
+    layers = list(
+      CollapseLayer(
+        name = "dedup",
+        groupingParams = SimilarDuplicateParam(0.001, 2),
+        collapsingParam = SumCollapsingParam()
+      ),
+      CollapseLayer(
+        name = "correlation",
+        groupingParams = list(
+          SimilarRtimeParam(diffRt = 10),
+          AbundanceSimilarityParam(threshold = thresh, transform = log2)
+        ),
+        collapsingParam = BestCorrelationCollapsingParam()
+      )
+    )
+  )
+  nrow(featureDefinitions(res))
+})
+
+threshold_df <- data.frame(
+  Threshold = thresholds,
+  Features = unlist(results),
+  Reduction_pct = sprintf("%.1f%%", 
+    100 * (1 - unlist(results) / nrow(fd)))
+)
+
+print(threshold_df)
+```
+
+**Guidelines:**
+- **0.70-0.80**: Very aggressive, may group unrelated features
+- **0.85-0.90**: Aggressive but reasonable for redundancy removal
+- **0.90-0.95**: Conservative, groups only very similar features
+- **> 0.95**: Very conservative, minimal grouping
+
+# Advanced: Combining Both Strategies
+
+You can use both approaches in different layers:
+
+```{r combined-strategy, eval=FALSE}
+result_combined <- collapseFeatureGroups(
+  featureDefinitions = fd,
+  assay = assay,
+  layers = list(
+    # Layer 1: Deduplication
+    CollapseLayer(
+      name = "dedup",
+      groupingParams = SimilarDuplicateParam(0.001, 2),
+      collapsingParam = SumCollapsingParam()
+    ),
+    
+    # Layer 2: Tight correlation groups → PCA
+    # (Captures complex variance in tight groups)
+    CollapseLayer(
+      name = "tight_correlation",
+      groupingParams = list(
+        SimilarRtimeParam(diffRt = 5),
+        AbundanceSimilarityParam(threshold = 0.95, transform = log2)
+      ),
+      collapsingParam = PCACollapsingParam(minVariance = 0.90)
+    ),
+    
+    # Layer 3: Looser correlation → Best Correlation
+    # (Maximum reduction for remaining features)
+    CollapseLayer(
+      name = "loose_correlation",
+      groupingParams = list(
+        SimilarRtimeParam(diffRt = 10),
+        AbundanceSimilarityParam(threshold = 0.85, transform = log2)
+      ),
+      collapsingParam = BestCorrelationCollapsingParam()
+    )
+  )
+)
+```
+
+# Handling Missing Values
+
+Correlation calculations can be sensitive to missing values. The package uses `"pairwise.complete.obs"` by default, but you can preprocess:
+
+```{r missing-values-handling, eval=FALSE}
+# Check missing value percentage
+missing_pct <- apply(assay, 1, function(x) sum(is.na(x)) / length(x))
+cat("Features with >50% missing:", sum(missing_pct > 0.5), "\n")
+
+# Filter before collapsing
+assay_filtered <- assay[missing_pct < 0.5, ]
+fd_filtered <- fd[missing_pct < 0.5, ]
+
+# Or impute (simple example)
+assay_imputed <- assay
+for (i in 1:nrow(assay_imputed)) {
+  missing <- is.na(assay_imputed[i, ])
+  if (any(missing)) {
+    assay_imputed[i, missing] <- min(assay_imputed[i, !missing], na.rm = TRUE) / 2
+  }
+}
+```
+
+# Validation: Check Biological Consistency
+
+After aggressive reduction, validate that biologically meaningful patterns are preserved:
+
+```{r validation, eval=FALSE}
+# Example: Check if treatment groups still separate
+if (requireNamespace("stats", quietly = TRUE)) {
+  # Assume samples 1-10 are control, 11-20 are treatment
+  control_idx <- 1:10
+  treatment_idx <- 11:20
+  
+  # PCA on collapsed data
+  pca_result <- prcomp(t(assay(result_pca)), scale. = TRUE)
+  
+  # Plot
+  plot(pca_result$x[, 1:2], 
+       col = c(rep("blue", 10), rep("red", 10)),
+       pch = 19,
+       main = "PCA after feature reduction",
+       xlab = "PC1", ylab = "PC2")
+  legend("topright", 
+         legend = c("Control", "Treatment"),
+         col = c("blue", "red"), 
+         pch = 19)
+}
+```
+
+# Extracting Results for Downstream Analysis
+
+```{r extract-results}
+# Best Correlation approach
+fd_bc <- featureDefinitions(result_bestcor)
+assay_bc <- assay(result_bestcor)
+
+# PCA approach  
+fd_pca <- featureDefinitions(result_pca)
+assay_pca <- assay(result_pca)
+
+# Both are ready for:
+# - Statistical testing
+# - Machine learning
+# - Pathway analysis
+# - Annotation
+
+cat("Best Correlation output:", dim(assay_bc), "\n")
+cat("PCA output:", dim(assay_pca), "\n")
+```
+
+# Summary and Recommendations
+
+## Key Takeaways
+
+1. **Correlation-based collapsing** can dramatically reduce feature count while preserving biological information
+
+2. **BestCorrelationCollapsing** provides maximum reduction and interpretability
+
+3. **PCACollapsing** provides optimal variance capture but produces composite features
+
+4. **Threshold choice** (0.85-0.90) balances reduction vs. specificity
+
+5. **Always validate** that biological patterns are preserved after reduction
+
+## Recommended Workflow
+
+```{r recommended-workflow, eval=FALSE}
+# 1. Start conservative
+result <- collapseFeatureGroups(fd, assay, layers = list(
+  CollapseLayer(
+    name = "dedup",
+    groupingParams = SimilarDuplicateParam(0.001, 2),
+    collapsingParam = SumCollapsingParam()
+  ),
+  CollapseLayer(
+    name = "correlation",
+    groupingParams = list(
+      SimilarRtimeParam(diffRt = 10),
+      AbundanceSimilarityParam(threshold = 0.90, transform = log2)
+    ),
+    collapsingParam = BestCorrelationCollapsingParam()
+  )
+))
+
+# 2. Check results
+result  # View summary
+plotLineageCorrelation(result, "feature_id")  # Inspect groups
+
+# 3. Adjust threshold if needed
+# - If too many features remain, lower threshold (0.85)
+# - If groups don't make sense, raise threshold (0.95)
+
+# 4. For advanced users: try PCA for tight groups
+# - Use PCA for threshold > 0.90
+# - Use BestCorrelation for threshold < 0.90
+```
+
+# Session Info
+
+```{r session-info}
+sessionInfo()
+```

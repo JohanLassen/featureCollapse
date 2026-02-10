@@ -1,0 +1,14 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^LICENSE\.md$
+^README\.Rmd$
+^\.github$
+^codecov\.yml$
+^\.lintr$
+^_pkgdown\.yml$
+^docs$
+^pkgdown$
+^\.pre-commit-config\.yaml$
+^inst/testdata/prepare_test_data\.R$
+^doc$
+^Meta$

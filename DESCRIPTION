@@ -1,0 +1,34 @@
+Package: featureCollapse
+Title: Layered Feature Grouping and Collapsing for LC-MS Metabolomics
+Version: 0.1.0
+Authors@R: 
+    person("Johan", "Lassen", , "johan@example.com", role = c("aut", "cre"),
+           comment = c(ORCID = "0000-0002-0452-566X"))
+Description: A modular framework for collapsing LC-MS features through 
+    sequential grouping and collapsing layers. Supports grouping by retention 
+    time, m/z, correlation, isotope patterns, adduct relationships, and network 
+    clustering. Multiple collapsing strategies including sum, mean, max, 
+    best correlation, PCA, and adduct-aware methods. Full lineage traceability 
+    is maintained throughout the pipeline.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.3
+Depends: 
+    R (>= 4.0.0)
+Imports:
+    methods,
+    S4Vectors,
+    stats,
+    utils,
+    graphics
+Suggests:
+    xml2,
+    igraph,
+    ggplot2,
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+biocViews: MassSpectrometry, Metabolomics, Preprocessing
+Config/testthat/edition: 3
+VignetteBuilder: knitr

@@ -24,7 +24,7 @@ Final Features (M << N) + Full Lineage
 
 ```r
 # Install from GitHub
-devtools::install_github("yourusername/featureCollapse")
+pak::pak("https://github.com/JohanLassen/featureCollapse")
 
 # Or install locally
 devtools::install("path/to/featureCollapse")

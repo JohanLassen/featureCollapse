@@ -15,7 +15,7 @@ function(object, featureDefinitions, assay = NULL) {
     }
     
     new_groups <- .refineGroups(existing, rtime, .group1D, maxDiff = object@diffRt)
-    featureDefinitions$feature_group <- new_groups
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     featureDefinitions
 })
 
@@ -39,7 +39,7 @@ function(object, featureDefinitions, assay = NULL) {
     }
     
     new_groups <- .refineGroups(existing, mz, .group1D, maxDiff = diffMz)
-    featureDefinitions$feature_group <- new_groups
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     featureDefinitions
 })
 
@@ -48,22 +48,30 @@ function(object, featureDefinitions, assay = NULL) {
 setMethod("groupFeatures", "SimilarDuplicateParam",
 function(object, featureDefinitions, assay = NULL) {
     
-    mz <- featureDefinitions$mzmed
-    rt <- featureDefinitions$rtmed
+    # Extract vectors before any DataFrame modifications (use safe extraction to handle large list columns)
+    mz <- .safeExtractColumn(featureDefinitions, "mzmed")
+    rt <- .safeExtractColumn(featureDefinitions, "rtmed")
     
     if (object@ppm) {
         stop("PPM tolerance not yet supported for SimilarDuplicateParam")
     }
     
     existing <- if ("feature_group" %in% colnames(featureDefinitions)) {
-        featureDefinitions$feature_group
+        .safeExtractColumn(featureDefinitions, "feature_group")
     } else {
         rep("FG", nrow(featureDefinitions))
     }
     
     new_groups <- character(nrow(featureDefinitions))
     
-    for (fg in unique(existing)) {
+    # Progress tracking for large datasets
+    unique_fgs <- unique(existing)
+    n_fgs <- length(unique_fgs[!is.na(unique_fgs)])
+    if (n_fgs > 100) {
+        cat(sprintf("         Processing %d groups (this may take a while)...\n", n_fgs))
+    }
+    
+    for (fg in unique_fgs) {
         if (is.na(fg)) next
         idx <- which(existing == fg)
         
@@ -77,7 +85,8 @@ function(object, featureDefinitions, assay = NULL) {
         }
     }
     
-    featureDefinitions$feature_group <- new_groups
+    # Use safe assignment to avoid S4Vectors size validation on large list columns
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     featureDefinitions
 })
 
@@ -109,7 +118,7 @@ function(object, featureDefinitions, assay = NULL) {
         }
     }
     
-    featureDefinitions$feature_group <- new_groups
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     featureDefinitions
 })
 
@@ -231,7 +240,7 @@ function(object, featureDefinitions, assay = NULL) {
         new_groups[idx] <- paste0(fg, ".", sprintf("%03d", iso_groups))
     }
     
-    featureDefinitions$feature_group <- new_groups
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     
     n_groups <- length(unique(new_groups))
     group_sizes <- table(new_groups)
@@ -392,8 +401,8 @@ function(object, featureDefinitions, assay = NULL) {
         all_annotations[idx] <- result$annotations
     }
     
-    featureDefinitions$feature_group <- new_groups
-    featureDefinitions$adduct_annotation <- all_annotations
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "adduct_annotation", all_annotations)
     
     n_groups <- length(unique(new_groups))
     group_sizes <- table(new_groups)
@@ -461,7 +470,7 @@ function(object, featureDefinitions, assay = NULL) {
         }
     }
     
-    featureDefinitions$feature_group <- new_groups
+    featureDefinitions <- .safeAssignColumn(featureDefinitions, "feature_group", new_groups)
     
     n_grouped <- sum(!is.na(new_groups) & grepl("\\.C", new_groups))
     n_singleton <- sum(!is.na(new_groups) & grepl("\\.S", new_groups))

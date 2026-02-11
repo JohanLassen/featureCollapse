@@ -70,7 +70,8 @@ function(featureDefinitions, assay, layers) {
     
     # --- Initialize current state ---
     currentFd <- featureDefinitions
-    currentFd$.original_idx <- as.list(seq_len(nrow(currentFd)))
+    # Use safe assignment to add .original_idx to avoid S4Vectors size validation on large list columns
+    currentFd <- .safeAssignColumn(currentFd, ".original_idx", I(as.list(seq_len(nrow(currentFd)))))
     currentAssay <- assay
     
     # --- Process layers ---

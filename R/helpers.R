@@ -6,6 +6,71 @@
 #' @keywords internal
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
+#' Safe column assignment for DataFrames with large list columns
+#' 
+#' Avoids S4Vectors "size cannot be NA nor exceed 65536" error by temporarily
+#' removing list columns during assignment
+#' 
+#' @param df S4Vectors DataFrame
+#' @param colname Name of column to assign
+#' @param value Value to assign
+#' @return Modified DataFrame
+#' @keywords internal
+.safeAssignColumn <- function(df, colname, value) {
+    tryCatch({
+        # Try direct assignment first (fast path for small DataFrames)
+        df[[colname]] <- value
+        return(df)
+    }, error = function(e) {
+        # If direct assignment fails (size error), use workaround
+        if (grepl("size cannot be NA nor exceed", e$message)) {
+            # Convert to regular data.frame to avoid S4Vectors validation
+            df_regular <- as.data.frame(df, stringsAsFactors = FALSE)
+            rownames_save <- rownames(df)
+            
+            # Assign new column
+            df_regular[[colname]] <- value
+            
+            # Convert back to DataFrame
+            df_new <- S4Vectors::DataFrame(df_regular, check.names = FALSE)
+            rownames(df_new) <- rownames_save
+            
+            # Protect list columns with I()
+            for (cn in colnames(df_new)) {
+                if (is.list(df_new[[cn]]) && !inherits(df_new[[cn]], "AsIs")) {
+                    df_new[[cn]] <- I(df_new[[cn]])
+                }
+            }
+            
+            return(df_new)
+        } else {
+            stop(e)  # Re-throw if it's a different error
+        }
+    })
+}
+
+#' Safe column extraction for DataFrames with large list columns  
+#' 
+#' Avoids S4Vectors validation errors when extracting columns
+#' 
+#' @param df S4Vectors DataFrame
+#' @param colname Name of column to extract
+#' @return Column vector
+#' @keywords internal
+.safeExtractColumn <- function(df, colname) {
+    tryCatch({
+        return(df[[colname]])
+    }, error = function(e) {
+        if (grepl("size cannot be NA nor exceed", e$message)) {
+            # Convert to data.frame first
+            df_regular <- as.data.frame(df, stringsAsFactors = FALSE)
+            return(df_regular[[colname]])
+        } else {
+            stop(e)
+        }
+    })
+}
+
 #' 1D Hierarchical Grouping
 #' 
 #' Groups values using complete-linkage hierarchical clustering
@@ -216,11 +281,12 @@
     rownames(collapsed_fd) <- unique_groups
     
     # Add list columns
+    # Use I() to prevent S4Vectors size validation which throws "size cannot be NA nor exceed 65536"
     if ("peakidx" %in% all_cols) {
-        collapsed_fd$peakidx <- lapply(collapsed_list, function(x) x$peakidx)
+        collapsed_fd$peakidx <- I(lapply(collapsed_list, function(x) x$peakidx))
     }
     
-    collapsed_fd$.original_idx <- lapply(collapsed_list, function(x) x$.original_idx)
+    collapsed_fd$.original_idx <- I(lapply(collapsed_list, function(x) x$.original_idx))
     
     collapsed_fd
 }
